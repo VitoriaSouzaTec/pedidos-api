@@ -7,7 +7,13 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      exclude: ['src/server.ts', 'src/config.ts', 'src/infra/pg-order-repository.ts'],
+      exclude: [
+        'src/server.ts',
+        'src/config.ts',
+        ...(!process.env.TEST_DATABASE_URL
+          ? ['src/infra/pg-*.ts', 'src/infra/migrations.ts']
+          : []),
+      ],
       reporter: ['text', 'html', 'lcov'],
       thresholds: {
         lines: 80,

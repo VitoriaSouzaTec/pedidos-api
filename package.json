@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --coverage",
     "lint:openapi": "spectral lint docs/openapi.yaml --fail-severity=warn",
-    "smoke": "k6 run k6/smoke.js"
+    "smoke": "k6 run k6/smoke.js",
+    "load": "k6 run k6/load.js"
   },
   "dependencies": {
     "dotenv": "^18.0.10",

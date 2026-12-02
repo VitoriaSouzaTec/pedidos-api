@@ -47,7 +47,11 @@ export class Order {
   private constructor(props: OrderProps) {
     this.id = props.id;
     this.customerId = props.customerId;
-    this.items = props.items.map((item) => ({ ...item }));
+    this.items = props.items.map(({ productId, quantity, unitPriceCents }) => ({
+      productId,
+      quantity,
+      unitPriceCents,
+    }));
     this.totalCents = props.totalCents;
     this.createdAt = props.createdAt;
     this._status = props.status;
@@ -63,12 +67,17 @@ export class Order {
       throw new DomainError('EMPTY_ORDER');
     }
     for (const item of input.items) {
-      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      if (!Number.isSafeInteger(item.quantity) || item.quantity <= 0) {
         throw new DomainError('INVALID_QUANTITY');
       }
-      if (!Number.isInteger(item.unitPriceCents) || item.unitPriceCents < 0) {
+      if (!Number.isSafeInteger(item.unitPriceCents) || item.unitPriceCents < 0) {
         throw new DomainError('INVALID_PRICE');
       }
+    }
+
+    const totalCents = Order.calculateTotal(input.items);
+    if (!Number.isSafeInteger(totalCents)) {
+      throw new DomainError('INVALID_TOTAL');
     }
 
     return new Order({
@@ -76,7 +85,7 @@ export class Order {
       customerId: input.customerId,
       items: input.items,
       status: 'PENDING',
-      totalCents: Order.calculateTotal(input.items),
+      totalCents,
       createdAt: now,
       updatedAt: now,
     });

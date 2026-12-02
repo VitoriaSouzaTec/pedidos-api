@@ -34,50 +34,25 @@ com o mínimo de complexidade para um único agregado?
 
 Opção escolhida: **Repository + `pg` com SQL puro**.
 
-O domínio define a interface `OrderRepository { save(order); findById(id) }`.
-Há duas implementações:
+O domínio define a interface `OrderRepository`. A infraestrutura oferece um
+repositório em PostgreSQL com SQL explícito e outro em memória para testes.
 
-- `PgOrderRepository` (produção): SQL puro com `pg`; `save` é um upsert
-  `INSERT ... ON CONFLICT (id) DO UPDATE` que atualiza `status` e `updated_at`.
-- `InMemoryOrderRepository` (testes): `Map` em memória que guarda cópias.
+A transição de status verifica o estado esperado na própria escrita. A criação
+idempotente usa uma restrição única sobre cliente e chave. A listagem usa índices
+de cliente, status e ordenação. Os pedidos preservam o preço consultado no
+catálogo na criação.
 
-`OrderService` e `createApp(repo)` recebem o repositório por injeção, então os
-testes unitários e de integração (Supertest) rodam sem banco.
-
-É a opção que atende a todos os fatores de decisão com o menor custo: uma interface
-de dois métodos, uma implementação Postgres de ~60 linhas e nenhuma geração de código.
-
-## Consequências
-
-### Positivas
-
-- Domínio e aplicação independentes da infraestrutura (DIP); trocar o banco
-  significa escrever outra implementação da interface.
-- Testes rápidos e determinísticos com o repositório em memória; coverage de
-  100% no domínio, serviço e HTTP sem Postgres.
-- SQL visível e sob controle: upsert, `JSONB` para itens, `CHECK` de status e
-  de total, índice em `customer_id`.
-- Poucas dependências de runtime (só `pg`), imagem Docker menor.
-
-### Negativas
-
-- Mapeamento linha ↔ entidade é manual (`snake_case` → `camelCase`,
-  `BIGINT` → `number`).
-- Sem migrations automáticas: o schema vem de `db/init.sql`, que só roda quando o
-  volume do Postgres é criado. Mudanças de schema precisarão de uma ferramenta de
-  migração no futuro.
-- `PgOrderRepository` não é coberto pelos testes automatizados (excluído do
-  coverage); é validado pelo `docker compose` + smoke k6. Um teste com
-  Testcontainers resolveria.
-- O repositório em memória pode divergir do comportamento real do Postgres
-  (ex.: tipos, concorrência).
+As migrações versionadas são aplicadas antes da abertura da porta HTTP. A suíte
+de integração do CI usa PostgreSQL 16 para verificar criação, migrações,
+concorrência e paginação. Os testes de domínio e os testes HTTP em memória
+continuam disponíveis sem banco.
 
 ## Prós e contras das opções
 
 ### Repository + `pg` com SQL puro
 
 - Bom: isolamento do domínio, testes sem banco, SQL explícito, poucas dependências.
-- Ruim: mapeamento manual, sem migrations.
+- Ruim: mapeamento manual e manutenção das migrações SQL.
 
 ### ORM Prisma (alternativa descartada)
 
@@ -98,6 +73,5 @@ de dois métodos, uma implementação Postgres de ~60 linhas e nenhuma geração
 
 - Código: `src/domain/order-repository.ts`, `src/infra/pg-order-repository.ts`,
   `src/infra/in-memory-order-repository.ts`.
-- Schema: `db/init.sql`.
-- Reavaliar se surgirem novos agregados, consultas complexas ou necessidade de
-  migrations versionadas.
+- Schema: `db/migrations/`.
+- Reavaliar se surgirem novos agregados, consultas que justifiquem rever a persistência.

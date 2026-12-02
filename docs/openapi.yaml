@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: Pedidos API
-  version: 1.0.0
+  version: 2.0.0
   description: |
-    API de domínio único (Pedidos). Permite criar, consultar, pagar e cancelar pedidos.
+    API de domínio único (Pedidos). Permite criar, listar, consultar, pagar e cancelar pedidos.
     Valores monetários são sempre inteiros em centavos.
     Transições de status válidas: PENDING → PAID e PENDING → CANCELLED.
   contact:
@@ -22,11 +22,71 @@ tags:
     description: Saúde e métricas do serviço
 paths:
   /orders:
+    get:
+      tags: [Pedidos]
+      security:
+        - bearerAuth: []
+      operationId: listOrders
+      summary: Lista pedidos do cliente autenticado
+      description: Ordena por data de criação e ID em ordem decrescente. Envie o cursor devolvido pela última página para continuar.
+      parameters:
+        - in: query
+          name: status
+          description: Filtra por status atual.
+          schema:
+            type: string
+            enum: [PENDING, PAID, CANCELLED]
+        - in: query
+          name: limit
+          description: Quantidade máxima de pedidos na página.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: cursor
+          description: Cursor devolvido pela API.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Página de pedidos
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Order'
+                  nextCursor:
+                    type: string
+                    nullable: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       tags: [Pedidos]
+      security:
+        - bearerAuth: []
       operationId: createOrder
       summary: Cria um pedido
-      description: Cria um pedido em `PENDING` e calcula `totalCents` como a soma de `quantity * unitPriceCents`.
+      description: |
+        Cria um pedido em `PENDING` para o cliente da credencial e usa os preços do catálogo.
+        Repetir a chave e os mesmos itens na mesma ordem devolve o mesmo 201, Location e corpo original.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          description: Chave opcional de criação, única por cliente. Use a mesma chave ao repetir a requisição.
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9._:-]{1,128}$'
       requestBody:
         required: true
         content:
@@ -34,11 +94,9 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateOrderRequest'
             example:
-              customerId: cli-1
               items:
                 - productId: p1
                   quantity: 2
-                  unitPriceCents: 1500
       responses:
         '201':
           description: Pedido criado
@@ -65,6 +123,14 @@ paths:
                 updatedAt: '2026-11-15T12:00:00.000Z'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ProductNotFound'
         '500':
           $ref: '#/components/responses/InternalError'
   /orders/{id}:
@@ -72,12 +138,16 @@ paths:
       - $ref: '#/components/parameters/OrderId'
     get:
       tags: [Pedidos]
+      security:
+        - bearerAuth: []
       operationId: getOrder
       summary: Consulta um pedido
-      description: Retorna o pedido pelo id.
+      description: Retorna o pedido se ele pertence ao cliente autenticado.
       responses:
         '200':
           $ref: '#/components/responses/OrderOk'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -87,12 +157,18 @@ paths:
       - $ref: '#/components/parameters/OrderId'
     post:
       tags: [Pedidos]
+      security:
+        - bearerAuth: []
       operationId: payOrder
-      summary: Paga um pedido
-      description: Muda o status de `PENDING` para `PAID`.
+      summary: Registra o pagamento de um pedido
+      description: Registra `PAID` para um pedido próprio em `PENDING`. A credencial precisa de permissão de pagamento.
       responses:
         '200':
           $ref: '#/components/responses/OrderOk'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -104,12 +180,16 @@ paths:
       - $ref: '#/components/parameters/OrderId'
     post:
       tags: [Pedidos]
+      security:
+        - bearerAuth: []
       operationId: cancelOrder
       summary: Cancela um pedido
       description: Muda o status de `PENDING` para `CANCELLED`.
       responses:
         '200':
           $ref: '#/components/responses/OrderOk'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -154,6 +234,11 @@ paths:
                 # TYPE http_request_duration_seconds histogram
                 http_request_duration_seconds_bucket{le="0.01",method="POST",route="/orders",status="201"} 12
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token opaco associado a um cliente.
   parameters:
     OrderId:
       name: id
@@ -184,17 +269,28 @@ components:
           example: 1500
     CreateOrderRequest:
       type: object
-      required: [customerId, items]
+      additionalProperties: false
+      required: [items]
       properties:
-        customerId:
-          type: string
-          minLength: 1
-          example: cli-1
         items:
           type: array
           minItems: 1
+          maxItems: 100
           items:
-            $ref: '#/components/schemas/OrderItem'
+            type: object
+            additionalProperties: false
+            required: [productId, quantity]
+            properties:
+              productId:
+                type: string
+                minLength: 1
+                maxLength: 200
+                example: p1
+              quantity:
+                type: integer
+                minimum: 1
+                maximum: 9007199254740991
+                example: 2
     Order:
       type: object
       required: [id, customerId, items, status, totalCents, createdAt, updatedAt]
@@ -233,6 +329,12 @@ components:
             - EMPTY_ORDER
             - INVALID_QUANTITY
             - INVALID_PRICE
+            - INVALID_TOTAL
+            - PRODUCT_NOT_FOUND
+            - IDEMPOTENCY_CONFLICT
+            - UNAUTHORIZED
+            - FORBIDDEN
+            - PAYLOAD_TOO_LARGE
             - ORDER_NOT_FOUND
             - INVALID_TRANSITION
             - NOT_FOUND
@@ -280,7 +382,7 @@ components:
                 code: VALIDATION_ERROR
                 message: requisição inválida
                 details:
-                  - path: customerId
+                  - path: items
                     message: Invalid input
             quantidade:
               summary: Quantidade inválida
@@ -305,6 +407,41 @@ components:
           example:
             code: INVALID_TRANSITION
             message: não é possível mudar o status de PAID para CANCELLED
+    Unauthorized:
+      description: Credencial inválida ou ausente
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+            example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Credencial sem permissão de pagamento
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    IdempotencyConflict:
+      description: Chave de idempotência já usada com outro corpo
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
+      description: Corpo acima de 100 KB
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ProductNotFound:
+      description: Produto não encontrado no catálogo
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     InternalError:
       description: Erro inesperado
       content:
